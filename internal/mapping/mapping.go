@@ -3,6 +3,7 @@
 package mapping
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -182,19 +183,19 @@ func ParseAniBridge(data []byte) (*Snapshot, error) {
 			if e != nil {
 				return nil, e
 			}
-			var provider, id, scope string
+			var provider, id, scope, anidb string
 			var season int
-			var reverse bool
+			var ok, reverse bool
 			switch {
 			case (sp == "tvdb_show" || sp == "tmdb_show") && tp == "anidb":
-				season, _ = seasonScope(ss)
-				provider, id, scope = sp, si, ts
+				season, ok = seasonScope(ss)
+				provider, id, scope, anidb = sp, si, ts, ti
 				if !validID(ti) || !aniScope(ts) {
 					return nil, fmt.Errorf("invalid AniDB target %q", dst)
 				}
 			case sp == "anidb" && (tp == "tvdb_show" || tp == "tmdb_show"):
-				season, reverse = seasonScope(ts)
-				provider, id, scope = tp, ti, ss
+				season, ok = seasonScope(ts)
+				provider, id, scope, anidb = tp, ti, ss, si
 				reverse = true
 				if !validID(si) || !aniScope(ss) {
 					return nil, fmt.Errorf("invalid AniDB source %q", src)
@@ -202,20 +203,11 @@ func ParseAniBridge(data []byte) (*Snapshot, error) {
 			default:
 				continue
 			}
-			if _, ok := seasonScope(func() string {
-				if reverse {
-					return ts
-				}
-				return ss
-			}()); !ok {
+			if !ok {
 				return nil, fmt.Errorf("invalid season scope %s -> %s", src, dst)
 			}
 			if !validID(id) {
 				return nil, fmt.Errorf("invalid series id %q", id)
-			}
-			anidb := ti
-			if reverse {
-				anidb = si
 			}
 			var ranges map[string]*string
 			if e = json.Unmarshal(traw, &ranges); e != nil {
@@ -355,10 +347,7 @@ func ParseAnimeLists(data []byte) (*Snapshot, error) {
 					off, e2 = 0, nil
 				}
 				if e1 == nil && e2 == nil && season > 0 {
-					first := 1 + off
-					if first < 1 {
-						first = 1
-					}
+					first := max(1, 1+off)
 					out.edges = append(out.edges, edge{p.provider, p.id, season, a.AniDB, "R", []Span{{First: first, Open: true}}, true})
 				}
 			}
@@ -435,10 +424,7 @@ func resolveSnapshot(s *Snapshot, q Query, source string) Result {
 	slices.SortFunc(out.Matches, func(a, b Match) int {
 		ai, _ := strconv.Atoi(a.AniDBID)
 		bi, _ := strconv.Atoi(b.AniDBID)
-		if ai != bi {
-			return ai - bi
-		}
-		return strings.Compare(a.Scope, b.Scope)
+		return cmp.Or(ai-bi, strings.Compare(a.Scope, b.Scope))
 	})
 	if len(out.Matches) == 0 {
 		return out

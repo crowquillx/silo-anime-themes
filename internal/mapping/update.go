@@ -68,13 +68,9 @@ func (s *Store) fetch(ctx context.Context, rawURL string) ([]byte, error) {
 	}
 	requestCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	client := s.HTTP
-	if client == nil {
-		client = &http.Client{Timeout: 30 * time.Second}
-	}
-	bounded := *client
+	bounded := *s.HTTP
 	bounded.Timeout = 30 * time.Second
-	bounded.Transport = ratelimit.Wrap(client.Transport, ratelimit.ExternalInterval)
+	bounded.Transport = ratelimit.Wrap(s.HTTP.Transport, ratelimit.ExternalInterval)
 	bounded.CheckRedirect = func(next *http.Request, via []*http.Request) error {
 		if next.URL.Scheme != "https" || len(via) > 5 {
 			return http.ErrUseLastResponse
@@ -120,31 +116,22 @@ func (s *Store) fetch(ctx context.Context, rawURL string) ([]byte, error) {
 	}
 	return nil, errors.New("mapping retries exhausted")
 }
-func (s *Store) UpdateAniBridge(ctx context.Context, rawURL string) (Source, []byte, error) {
+func (s *Store) update(ctx context.Context, rawURL, defaultURL string, load func([]byte) (Source, error)) ([]byte, error) {
 	if rawURL == "" {
-		rawURL = DefaultAniBridgeURL
+		rawURL = defaultURL
 	}
 	data, e := s.fetch(ctx, rawURL)
 	if e != nil {
-		return Source{}, nil, e
+		return nil, e
 	}
-	source, e := s.LoadAniBridge(data)
-	if e != nil {
-		return Source{}, nil, e
+	if _, e = load(data); e != nil {
+		return nil, e
 	}
-	return source, data, nil
+	return data, nil
 }
-func (s *Store) UpdateAnimeLists(ctx context.Context, rawURL string) (Source, []byte, error) {
-	if rawURL == "" {
-		rawURL = DefaultAnimeListsURL
-	}
-	data, e := s.fetch(ctx, rawURL)
-	if e != nil {
-		return Source{}, nil, e
-	}
-	source, e := s.LoadAnimeLists(data)
-	if e != nil {
-		return Source{}, nil, e
-	}
-	return source, data, nil
+func (s *Store) UpdateAniBridge(ctx context.Context, rawURL string) ([]byte, error) {
+	return s.update(ctx, rawURL, DefaultAniBridgeURL, s.LoadAniBridge)
+}
+func (s *Store) UpdateAnimeLists(ctx context.Context, rawURL string) ([]byte, error) {
+	return s.update(ctx, rawURL, DefaultAnimeListsURL, s.LoadAnimeLists)
 }
