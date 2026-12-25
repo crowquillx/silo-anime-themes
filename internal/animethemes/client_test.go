@@ -40,12 +40,9 @@ func TestExactLookupPaginationCacheAndSelection(t *testing.T) {
 	if e != nil || len(again[9304]) != 2 || calls.Load() != 2 {
 		t.Fatalf("cache: %v %+v calls=%d", e, again, calls.Load())
 	}
-	selection := Select(got[9304], Options{OP: true, ED: true})
-	if len(selection.Candidates) != 1 || selection.Candidates[0].AudioID != 2 {
+	selection := Select(got[9304], Options{OP: true, ED: true, AllDistinct: true})
+	if len(selection) != 1 || selection[0].AudioID != 2 {
 		t.Fatalf("selection: %+v", selection)
-	}
-	if len(selection.Omissions) < 2 {
-		t.Fatalf("omissions: %+v", selection)
 	}
 }
 
@@ -55,11 +52,8 @@ func TestMissingAudioAndDistinctDedup(t *testing.T) {
 	audio := &Audio{ID: 10, Link: "https://cdn.example/a.ogg", Filename: "a.ogg", Size: 100}
 	a := Anime{ID: 1, Resources: []Resource{{ExternalID: 1, Site: "AniDB"}}, Themes: []Theme{{ID: 5, Type: "OP", Entries: []Entry{{ID: 1, Videos: []Video{{ID: 1, Overlap: "None", Audio: audio}, {ID: 2, Overlap: "None", Audio: audio}, {ID: 3, Overlap: "None"}}}}}}}
 	got := Select([]Anime{a}, Options{OP: true, AllDistinct: true})
-	if len(got.Candidates) != 1 || got.Candidates[0].AudioID != 10 {
+	if len(got) != 1 || got[0].AudioID != 10 {
 		t.Fatalf("dedup: %+v", got)
-	}
-	if !strings.Contains(got.Omissions[0].Reason, "audio") {
-		t.Fatalf("omission: %+v", got.Omissions)
 	}
 }
 
@@ -90,8 +84,8 @@ func TestSelectionRequiresStableResponseIdentities(t *testing.T) {
 	}
 	anime := []Anime{makeAnime(0, 1, 1, 1), makeAnime(1, 0, 1, 1), makeAnime(1, 2, 0, 1), makeAnime(1, 3, 1, 0), makeAnime(1, 4, 1, 1)}
 	got := Select(anime, Options{OP: true})
-	if len(got.Candidates) != 1 || got.Candidates[0].ThemeID != 4 {
-		t.Fatalf("missing IDs became downloadable candidates: %+v", got.Candidates)
+	if len(got) != 1 || got[0].ThemeID != 4 {
+		t.Fatalf("missing IDs became downloadable candidates: %+v", got)
 	}
 }
 

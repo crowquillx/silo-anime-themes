@@ -123,9 +123,9 @@ func (a *Adapter) refresh(ctx context.Context) error {
 	var failures, cacheFailures []error
 	for _, v := range []struct {
 		name, url string
-		update    func(context.Context, string) (mapping.Source, []byte, error)
+		update    func(context.Context, string) ([]byte, error)
 	}{{"anibridge-v3.json", a.config.AniBridgeURL, a.mapping.UpdateAniBridge}, {"anime-lists.xml", a.config.AnimeListsURL, a.mapping.UpdateAnimeLists}} {
-		_, data, e := v.update(ctx, v.url)
+		data, e := v.update(ctx, v.url)
 		if e != nil {
 			failures = append(failures, fmt.Errorf("%s: %w", v.name, e))
 			continue
@@ -283,12 +283,14 @@ func (a *Adapter) Select(ctx context.Context, t pluginapp.Target) ([]pluginapp.C
 		return nil, nil
 	}
 	ids := make([]int, 0, len(mapped.Matches))
+	provenanceByID := map[int]string{}
 	for _, m := range mapped.Matches {
 		id, e := strconv.Atoi(m.AniDBID)
 		if e != nil {
 			return nil, e
 		}
 		ids = append(ids, id)
+		provenanceByID[id] = m.Source
 	}
 	found, e := a.themes.LookupAniDB(ctx, ids)
 	if e != nil {
@@ -301,19 +303,10 @@ func (a *Adapter) Select(ctx context.Context, t pluginapp.Target) ([]pluginapp.C
 	override := a.config.SelectionOverrides[targetKey(t)]
 	opts := animethemes.Options{OP: enabled(a.config.OP), ED: enabled(a.config.ED), AllDistinct: a.config.AllDistinct || len(override) > 0, AllowSpoiler: a.config.AllowSpoiler, AllowNSFW: a.config.AllowNSFW, AllowOverlap: a.config.AllowOverlap}
 	selected := animethemes.Select(all, opts)
-	allowed := map[string]bool{}
-	for _, id := range override {
-		allowed[id] = true
-	}
-	out := make([]pluginapp.Candidate, 0, len(selected.Candidates))
-	provenanceByID := map[int]string{}
-	for _, m := range mapped.Matches {
-		n, _ := strconv.Atoi(m.AniDBID)
-		provenanceByID[n] = m.Source
-	}
-	for _, c := range selected.Candidates {
+	out := make([]pluginapp.Candidate, 0, len(selected))
+	for _, c := range selected {
 		id := fmt.Sprintf("animethemes-%d-%d", c.ThemeID, c.AudioID)
-		if len(override) > 0 && !allowed[id] {
+		if len(override) > 0 && !slices.Contains(override, id) {
 			continue
 		}
 		title := c.Title
@@ -322,15 +315,9 @@ func (a *Adapter) Select(ctx context.Context, t pluginapp.Target) ([]pluginapp.C
 		}
 		out = append(out, pluginapp.Candidate{ID: id, Title: title, URL: c.URL, Extension: c.Extension, Provenance: fmt.Sprintf("%s:%s;anidb:%d;anime:%d", provenanceByID[c.AniDBID], mapped.Provenance.SHA256, c.AniDBID, c.AnimeID)})
 	}
-	if len(override) > 0 {
-		found := map[string]bool{}
-		for _, c := range out {
-			found[c.ID] = true
-		}
-		for _, id := range override {
-			if !found[id] {
-				return nil, fmt.Errorf("selection override %q unavailable or blocked by safety filters", id)
-			}
+	for _, id := range override {
+		if !slices.ContainsFunc(out, func(c pluginapp.Candidate) bool { return c.ID == id }) {
+			return nil, fmt.Errorf("selection override %q unavailable or blocked by safety filters", id)
 		}
 	}
 	return out, nil
@@ -356,6 +343,3 @@ func (a *Adapter) Preflight(ctx context.Context, c pluginapp.Candidate) error {
 	_, err = a.downloader.Preflight(ctx, source)
 	return err
 }
-
-var _ pluginapp.Factory = New
-var _ pluginapp.Provider = (*Adapter)(nil)

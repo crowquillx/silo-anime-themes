@@ -3,6 +3,7 @@
 package animethemes
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -66,25 +67,25 @@ type Candidate struct {
 	Title, URL, Filename, Extension, MIMEType            string
 	Size                                                 int64
 }
-type Omission struct {
-	ThemeID, EntryID int
-	Reason           string
-}
-type Selection struct {
-	Candidates []Candidate
-	Omissions  []Omission
-}
 type Options struct{ OP, ED, AllDistinct, AllowSpoiler, AllowNSFW, AllowOverlap bool }
 
 type cacheEntry struct {
 	anime  []Anime
 	expiry time.Time
 }
+type animePage struct {
+	Anime []Anime `json:"anime"`
+	Links struct {
+		Next string `json:"next"`
+	} `json:"links"`
+}
+
+const maxPages = 20
+
 type Client struct {
 	HTTP                     *http.Client
 	BaseURL                  string
 	PositiveTTL, NegativeTTL time.Duration
-	MaxPages                 int
 	mu                       sync.Mutex
 	cache                    map[int]cacheEntry
 }
@@ -93,22 +94,12 @@ func NewClient(httpClient *http.Client) *Client {
 	if httpClient == nil {
 		httpClient = &http.Client{Timeout: 15 * time.Second}
 	}
-	return &Client{HTTP: httpClient, BaseURL: DefaultBaseURL, PositiveTTL: 24 * time.Hour, NegativeTTL: 2 * time.Hour, MaxPages: 20, cache: make(map[int]cacheEntry)}
+	return &Client{HTTP: httpClient, BaseURL: DefaultBaseURL, PositiveTTL: 24 * time.Hour, NegativeTTL: 2 * time.Hour, cache: make(map[int]cacheEntry)}
 }
 func validID(id int) bool         { return id > 0 }
 func copyAnime(a []Anime) []Anime { b := make([]Anime, len(a)); copy(b, a); return b }
-func (c *Client) request(ctx context.Context, u string) (struct {
-	Anime []Anime `json:"anime"`
-	Links struct {
-		Next string `json:"next"`
-	} `json:"links"`
-}, error) {
-	var page struct {
-		Anime []Anime `json:"anime"`
-		Links struct {
-			Next string `json:"next"`
-		} `json:"links"`
-	}
+func (c *Client) request(ctx context.Context, u string) (animePage, error) {
+	var page animePage
 	for attempt := 0; attempt < 3; attempt++ {
 		requestCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 		req, e := http.NewRequestWithContext(requestCtx, http.MethodGet, u, nil)
@@ -118,12 +109,8 @@ func (c *Client) request(ctx context.Context, u string) (struct {
 		}
 		req.Header.Set("Accept", "application/json")
 		req.Header.Set("User-Agent", ratelimit.UserAgent)
-		client := c.HTTP
-		if client == nil {
-			client = &http.Client{Timeout: 15 * time.Second}
-		}
-		copyClient := *client
-		copyClient.Transport = ratelimit.Wrap(client.Transport, ratelimit.ExternalInterval)
+		copyClient := *c.HTTP
+		copyClient.Transport = ratelimit.Wrap(c.HTTP.Transport, ratelimit.ExternalInterval)
 		copyClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 		resp, e := copyClient.Do(req)
 		if e != nil {
@@ -173,11 +160,7 @@ func (c *Client) request(ctx context.Context, u string) (struct {
 	return page, errors.New("AnimeThemes retry limit reached")
 }
 func (c *Client) lookupBatch(ctx context.Context, ids []int) (map[int][]Anime, error) {
-	base := c.BaseURL
-	if base == "" {
-		base = DefaultBaseURL
-	}
-	root, e := url.Parse(base)
+	root, e := url.Parse(c.BaseURL)
 	if e != nil || root.Scheme != "https" && !(root.Scheme == "http" && (root.Hostname() == "127.0.0.1" || root.Hostname() == "localhost")) {
 		return nil, errors.New("AnimeThemes base URL must use HTTPS")
 	}
@@ -197,10 +180,6 @@ func (c *Client) lookupBatch(ctx context.Context, ids []int) (map[int][]Anime, e
 	root.RawQuery = q.Encode()
 	out := make(map[int][]Anime, len(ids))
 	seen := map[string]bool{}
-	maxPages := c.MaxPages
-	if maxPages <= 0 {
-		maxPages = 20
-	}
 	for pageNo, u := 1, root.String(); u != ""; pageNo++ {
 		if pageNo > maxPages {
 			return nil, errors.New("AnimeThemes pagination limit reached")
@@ -243,9 +222,6 @@ func (c *Client) lookupBatch(ctx context.Context, ids []int) (map[int][]Anime, e
 // LookupAniDB batches up to 100 IDs per request, follows bounded pagination,
 // and verifies each returned anime contains the requested AniDB resource.
 func (c *Client) LookupAniDB(ctx context.Context, ids []int) (map[int][]Anime, error) {
-	if c == nil {
-		return nil, errors.New("nil AnimeThemes client")
-	}
 	uniq := map[int]bool{}
 	for _, id := range ids {
 		if !validID(id) {
@@ -262,9 +238,6 @@ func (c *Client) LookupAniDB(ctx context.Context, ids []int) (map[int][]Anime, e
 	missing := []int{}
 	now := time.Now()
 	c.mu.Lock()
-	if c.cache == nil {
-		c.cache = make(map[int]cacheEntry)
-	}
 	for _, id := range keys {
 		if hit, ok := c.cache[id]; ok && now.Before(hit.expiry) {
 			out[id] = copyAnime(hit.anime)
@@ -286,9 +259,6 @@ func (c *Client) LookupAniDB(ctx context.Context, ids []int) (map[int][]Anime, e
 			ttl := c.PositiveTTL
 			if len(list) == 0 {
 				ttl = c.NegativeTTL
-			}
-			if ttl <= 0 {
-				ttl = time.Hour
 			}
 			c.cache[id] = cacheEntry{list, time.Now().Add(ttl)}
 		}
@@ -331,8 +301,12 @@ func aniDBID(a Anime) int {
 
 // Select returns at most one safe audio variant per theme unless AllDistinct
 // is enabled. Identity is theme ID plus audio ID, independent of list order.
-func Select(anime []Anime, opts Options) Selection {
-	var out Selection
+func Select(anime []Anime, opts Options) []Candidate {
+	type choice struct {
+		Candidate
+		rank int
+	}
+	var out []Candidate
 	seen := map[string]bool{}
 	for _, a := range anime {
 		if a.ID <= 0 || aniDBID(a) <= 0 {
@@ -349,59 +323,26 @@ func Select(anime []Anime, opts Options) Selection {
 			if t.Sequence != nil {
 				seq = *t.Sequence
 			}
-			choices := []struct {
-				Candidate
-				rank int
-			}{}
+			choices := []choice{}
 			for _, entry := range t.Entries {
-				if entry.ID <= 0 {
-					out.Omissions = append(out.Omissions, Omission{t.ID, entry.ID, "missing_identity"})
-					continue
-				}
-				reason := ""
-				if entry.NSFW && !opts.AllowNSFW {
-					reason = "nsfw"
-				}
-				if entry.Spoiler && !opts.AllowSpoiler {
-					reason = "spoiler"
-				}
-				if reason != "" {
-					out.Omissions = append(out.Omissions, Omission{t.ID, entry.ID, reason})
+				if entry.ID <= 0 || entry.NSFW && !opts.AllowNSFW || entry.Spoiler && !opts.AllowSpoiler {
 					continue
 				}
 				for _, v := range entry.Videos {
 					if v.ID <= 0 {
-						out.Omissions = append(out.Omissions, Omission{t.ID, entry.ID, "missing_identity"})
 						continue
 					}
 					if !opts.AllowOverlap && !strings.EqualFold(v.Overlap, "None") {
-						out.Omissions = append(out.Omissions, Omission{t.ID, entry.ID, "overlap"})
 						continue
 					}
 					if v.Audio == nil || audioExt(*v.Audio) == "" {
-						out.Omissions = append(out.Omissions, Omission{t.ID, entry.ID, "missing_or_invalid_audio"})
 						continue
 					}
-					choices = append(choices, struct {
-						Candidate
-						rank int
-					}{Candidate{AnimeID: a.ID, AniDBID: aniDBID(a), ThemeID: t.ID, EntryID: entry.ID, VideoID: v.ID, AudioID: v.Audio.ID, Type: t.Type, Sequence: seq, Title: t.Slug, URL: v.Audio.Link, Filename: v.Audio.Filename, Extension: audioExt(*v.Audio), MIMEType: v.Audio.MIMEType, Size: v.Audio.Size}, rank(v)})
+					choices = append(choices, choice{Candidate{AnimeID: a.ID, AniDBID: aniDBID(a), ThemeID: t.ID, EntryID: entry.ID, VideoID: v.ID, AudioID: v.Audio.ID, Type: t.Type, Sequence: seq, Title: t.Slug, URL: v.Audio.Link, Filename: v.Audio.Filename, Extension: audioExt(*v.Audio), MIMEType: v.Audio.MIMEType, Size: v.Audio.Size}, rank(v)})
 				}
 			}
-			slices.SortFunc(choices, func(x, y struct {
-				Candidate
-				rank int
-			}) int {
-				if x.rank != y.rank {
-					return x.rank - y.rank
-				}
-				if x.EntryID != y.EntryID {
-					return x.EntryID - y.EntryID
-				}
-				if x.AudioID != y.AudioID {
-					return x.AudioID - y.AudioID
-				}
-				return x.VideoID - y.VideoID
+			slices.SortFunc(choices, func(x, y choice) int {
+				return cmp.Or(x.rank-y.rank, x.EntryID-y.EntryID, x.AudioID-y.AudioID, x.VideoID-y.VideoID)
 			})
 			for _, ch := range choices {
 				key := fmt.Sprintf("%d:%d", t.ID, ch.AudioID)
@@ -409,33 +350,15 @@ func Select(anime []Anime, opts Options) Selection {
 					continue
 				}
 				seen[key] = true
-				out.Candidates = append(out.Candidates, ch.Candidate)
+				out = append(out, ch.Candidate)
 				if !opts.AllDistinct {
 					break
 				}
 			}
 		}
 	}
-	slices.SortFunc(out.Candidates, func(a, b Candidate) int {
-		if a.Type != b.Type {
-			return strings.Compare(a.Type, b.Type)
-		}
-		if a.Sequence != b.Sequence {
-			return a.Sequence - b.Sequence
-		}
-		if a.ThemeID != b.ThemeID {
-			return a.ThemeID - b.ThemeID
-		}
-		return a.AudioID - b.AudioID
-	})
-	slices.SortFunc(out.Omissions, func(a, b Omission) int {
-		if a.ThemeID != b.ThemeID {
-			return a.ThemeID - b.ThemeID
-		}
-		if a.EntryID != b.EntryID {
-			return a.EntryID - b.EntryID
-		}
-		return strings.Compare(a.Reason, b.Reason)
+	slices.SortFunc(out, func(a, b Candidate) int {
+		return cmp.Or(strings.Compare(a.Type, b.Type), a.Sequence-b.Sequence, a.ThemeID-b.ThemeID, a.AudioID-b.AudioID)
 	})
 	return out
 }
