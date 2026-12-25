@@ -121,6 +121,39 @@ func TestAnimeListsJoJoOffsetsAndSpecials(t *testing.T) {
 	}
 }
 
+func TestAnimeListsRowsApplyOnlyToTheirProvider(t *testing.T) {
+	for _, tc := range []struct{ seasonAttr, other, own string }{{"tvdbseason", "tmdb_show", "tvdb_show"}, {"tmdbseason", "tvdb_show", "tmdb_show"}} {
+		snapshot, e := ParseAnimeLists([]byte(`<anime-list><anime anidbid="1" tvdbid="10" defaulttvdbseason="1" tmdbtv="10" tmdbseason="1"><mapping-list><mapping anidbseason="0" ` + tc.seasonAttr + `="0">;1-2;</mapping></mapping-list></anime></anime-list>`))
+		if e != nil {
+			t.Fatal(e)
+		}
+		r := NewResolver(nil, snapshot)
+		for _, provider := range []string{tc.other, tc.own} {
+			if got := r.Resolve(Query{Provider: provider, ID: "10", Season: 1}); got.Status != Resolved || len(got.Matches) != 1 || got.Matches[0].Scope != "R" {
+				t.Fatalf("%s row, %s season 1: %+v", tc.seasonAttr, provider, got)
+			}
+		}
+		if got := r.Resolve(Query{Provider: tc.own, ID: "10", Season: 0}); got.Status != Resolved || got.Matches[0].Scope != "S" {
+			t.Fatalf("%s row lost its specials: %+v", tc.seasonAttr, got)
+		}
+	}
+}
+
+func TestAnimeListsDefaultSeasonRowAppliesToBothProviders(t *testing.T) {
+	for _, attr := range []string{"tvdbseason", "tmdbseason"} {
+		snapshot, e := ParseAnimeLists([]byte(`<anime-list><anime anidbid="1" tvdbid="10" defaulttvdbseason="0" tmdbtv="10" tmdbseason="0"><mapping-list><mapping anidbseason="1" ` + attr + `="0">;1-3;</mapping></mapping-list></anime></anime-list>`))
+		if e != nil {
+			t.Fatal(e)
+		}
+		for _, provider := range []string{"tvdb_show", "tmdb_show"} {
+			got := NewResolver(nil, snapshot).Resolve(Query{Provider: provider, ID: "10", Season: 0})
+			if got.Status != Resolved || len(got.Matches) != 1 || got.Matches[0].Coverage[0].First != 3 {
+				t.Fatalf("%s row, %s specials: %+v", attr, provider, got)
+			}
+		}
+	}
+}
+
 func TestRejectBadSnapshot(t *testing.T) {
 	for _, data := range []string{`{}`, `{"$meta":{"schema_version":"2.0"}}`, `{"$meta":{"schema_version":"3"},"bad":{"anidb:1:R":{}}}`} {
 		if _, e := ParseAniBridge([]byte(data)); e == nil {
