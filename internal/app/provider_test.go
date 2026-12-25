@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -84,5 +85,23 @@ func TestCrossProviderScopeDisagreementIsAmbiguous(t *testing.T) {
 	got, err := p.(*Adapter).resolve(pluginapp.Target{Item: siloapi.Item{ID: "show", Type: "series", TVDB: "10", TMDB: "30"}, Season: &siloapi.Season{Number: 1}})
 	if err != nil || got.Status != "ambiguous" {
 		t.Fatalf("regular/special disagreement accepted: %+v %v", got, err)
+	}
+}
+
+func TestInvalidManualMappingIsReported(t *testing.T) {
+	cfg, _ := json.Marshal(ProviderConfig{ManualMappings: map[string][]string{"tvdb_show:10:s1": {"20", "anidb:21"}, "tvdb_show:10:s2": {}}})
+	p, err := New(pluginapp.Config{StateDir: t.TempDir(), FFprobe: "ffprobe", Provider: cfg})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := p.(*Adapter)
+	a.lastRefresh = time.Now()
+	target := pluginapp.Target{Item: siloapi.Item{ID: "show", Type: "series", TVDB: "10"}, Season: &siloapi.Season{Number: 1}}
+	if _, err = a.Select(context.Background(), target); err == nil || !strings.Contains(err.Error(), "anidb:21") {
+		t.Fatalf("invalid manual mapping was hidden: %v", err)
+	}
+	target.Season.Number = 2
+	if got, err := a.Select(context.Background(), target); err != nil || len(got) != 0 {
+		t.Fatalf("disabled mapping: %+v %v", got, err)
 	}
 }

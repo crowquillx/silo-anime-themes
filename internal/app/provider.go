@@ -209,6 +209,11 @@ func (a *Adapter) resolve(t pluginapp.Target) (mapping.Result, error) {
 			if len(ids) == 0 {
 				return mapping.Result{Status: mapping.Missing, Reason: "manual mapping disabled"}, nil
 			}
+			for _, id := range ids {
+				if v, e := strconv.Atoi(id); e != nil || v <= 0 {
+					return mapping.Result{}, fmt.Errorf("invalid manual AniDB ID %q for %s", id, mapKey(p.kind, p.id, n))
+				}
+			}
 			return r.Resolve(mapping.Query{Provider: p.kind, ID: p.id, Season: n, ManualAniDBIDs: ids}), nil
 		}
 	}
