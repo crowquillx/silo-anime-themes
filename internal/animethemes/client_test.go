@@ -57,6 +57,19 @@ func TestMissingAudioAndDistinctDedup(t *testing.T) {
 	}
 }
 
+func TestDuplicateAnimeKeepsOneVariantPerTheme(t *testing.T) {
+	video := func(id int) Video {
+		return Video{ID: id, Overlap: "None", Audio: &Audio{ID: id, Link: "https://cdn.example/a.ogg", Filename: "a.ogg", Size: 100}}
+	}
+	a := Anime{ID: 1, Resources: []Resource{{ExternalID: 1, Site: "AniDB"}}, Themes: []Theme{{ID: 5, Type: "OP", Entries: []Entry{{ID: 1, Videos: []Video{video(10), video(11)}}}}}}
+	if got := Select([]Anime{a, a}, Options{OP: true}); len(got) != 1 || got[0].AudioID != 10 {
+		t.Fatalf("duplicate anime added a variant: %+v", got)
+	}
+	if got := Select([]Anime{a, a}, Options{OP: true, AllDistinct: true}); len(got) != 2 {
+		t.Fatalf("distinct variants: %+v", got)
+	}
+}
+
 func TestMissingCollectionIsNotCachedAsNoMatch(t *testing.T) {
 	var calls atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

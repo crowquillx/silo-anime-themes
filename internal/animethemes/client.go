@@ -307,7 +307,7 @@ func Select(anime []Anime, opts Options) []Candidate {
 		rank int
 	}
 	var out []Candidate
-	seen := map[string]bool{}
+	seen := map[[2]int]bool{}
 	for _, a := range anime {
 		if a.ID <= 0 || aniDBID(a) <= 0 {
 			continue
@@ -345,15 +345,15 @@ func Select(anime []Anime, opts Options) []Candidate {
 				return cmp.Or(x.rank-y.rank, x.EntryID-y.EntryID, x.AudioID-y.AudioID, x.VideoID-y.VideoID)
 			})
 			for _, ch := range choices {
-				key := fmt.Sprintf("%d:%d", t.ID, ch.AudioID)
+				key := [2]int{t.ID}
+				if opts.AllDistinct {
+					key[1] = ch.AudioID
+				}
 				if seen[key] {
 					continue
 				}
 				seen[key] = true
 				out = append(out, ch.Candidate)
-				if !opts.AllDistinct {
-					break
-				}
 			}
 		}
 	}

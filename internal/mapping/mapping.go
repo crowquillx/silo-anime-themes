@@ -293,12 +293,16 @@ func ParseAnimeLists(data []byte) (*Snapshot, error) {
 			addedDefault := false
 			defaultSeason, _ := strconv.Atoi(p.season)
 			for _, r := range a.Rows {
-				seasonRaw := p.season
-				if p.provider == "tvdb_show" && r.TVDBSeason != "" {
-					seasonRaw = r.TVDBSeason
+				seasonRaw, otherSeason, otherDefault := r.TVDBSeason, r.TMDBSeason, a.TMDBSeason
+				if p.provider == "tmdb_show" {
+					seasonRaw, otherSeason, otherDefault = r.TMDBSeason, r.TVDBSeason, a.TVDBSeason
 				}
-				if p.provider == "tmdb_show" && r.TMDBSeason != "" {
-					seasonRaw = r.TMDBSeason
+				if seasonRaw == "" {
+					// Only the default seasons are known to match across providers.
+					if otherSeason != "" && otherSeason != otherDefault {
+						continue
+					}
+					seasonRaw = p.season
 				}
 				season, e := strconv.Atoi(seasonRaw)
 				if e != nil || season < 0 {

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -19,6 +20,7 @@ import (
 	"github.com/crowquillx/silo-anime-themes/internal/mapping"
 	"github.com/crowquillx/silo-theme-songs/pkg/pluginapp"
 	"github.com/crowquillx/silo-theme-songs/pkg/provider"
+	"github.com/hashicorp/go-hclog"
 )
 
 // ProviderConfig is the JSON value in pluginapp.Config.Provider. ManualMappings
@@ -40,14 +42,20 @@ type ProviderConfig struct {
 	AudioHosts         []string            `json:"audio_hosts"`
 	FFmpeg             string              `json:"ffmpeg"`
 }
+
+// refreshRetry is how soon a failed mapping source is tried again while other
+// or older mapping data is in use.
+const refreshRetry = 15 * time.Minute
+
 type Adapter struct {
 	config      ProviderConfig
 	stateDir    string
 	mapping     *mapping.Store
 	themes      *animethemes.Client
 	downloader  *provider.Downloader
+	log         hclog.Logger
 	mu          sync.Mutex
-	lastRefresh time.Time
+	nextRefresh map[string]time.Time // by snapshot file name
 }
 
 // New is the pluginapp.Factory for this binary. The parent supplies persistent
@@ -90,7 +98,11 @@ func New(c pluginapp.Config) (pluginapp.Provider, error) {
 			return nil, e
 		}
 	}
-	return &Adapter{config: cfg, stateDir: c.StateDir, mapping: m, themes: animethemes.NewClient(nil), downloader: &provider.Downloader{Tools: provider.ToolPaths{FFprobe: provider.DefaultTool(c.FFprobe, "ffprobe"), FFmpeg: provider.DefaultTool(cfg.FFmpeg, "ffmpeg")}, StageParent: c.StateDir, AllowedDirectHosts: cfg.AudioHosts}}, nil
+	log := c.Log
+	if log == nil {
+		log = hclog.NewNullLogger()
+	}
+	return &Adapter{config: cfg, stateDir: c.StateDir, log: log, nextRefresh: map[string]time.Time{}, mapping: m, themes: animethemes.NewClient(nil), downloader: &provider.Downloader{Tools: provider.ToolPaths{FFprobe: provider.DefaultTool(c.FFprobe, "ffprobe"), FFmpeg: provider.DefaultTool(cfg.FFmpeg, "ffmpeg")}, StageParent: c.StateDir, AllowedDirectHosts: cfg.AudioHosts}}, nil
 }
 func readCached(path string) ([]byte, error) {
 	f, e := os.Open(path)
@@ -115,33 +127,45 @@ func (a *Adapter) refresh(ctx context.Context) error {
 	if interval == 0 {
 		interval = 24 * time.Hour
 	}
-	if !a.lastRefresh.IsZero() && time.Since(a.lastRefresh) < interval {
-		return nil
-	}
 	// Each source updates separately. A failed fetch never replaces its last
 	// valid in-memory snapshot or its cached source bytes.
+	var failed []string
 	var failures, cacheFailures []error
 	for _, v := range []struct {
 		name, url string
 		update    func(context.Context, string) ([]byte, error)
 	}{{"anibridge-v3.json", a.config.AniBridgeURL, a.mapping.UpdateAniBridge}, {"anime-lists.xml", a.config.AnimeListsURL, a.mapping.UpdateAnimeLists}} {
+		if time.Now().Before(a.nextRefresh[v.name]) {
+			continue
+		}
 		data, e := v.update(ctx, v.url)
 		if e != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			// A configured URL can hold credentials, so report only the cause.
+			var urlError *url.Error
+			if errors.As(e, &urlError) {
+				e = urlError.Err
+			}
+			failed = append(failed, v.name)
 			failures = append(failures, fmt.Errorf("%s: %w", v.name, e))
 			continue
 		}
 		if e = saveSnapshot(a.stateDir, v.name, data); e != nil {
 			cacheFailures = append(cacheFailures, fmt.Errorf("%s cache: %w", v.name, e))
+			continue
 		}
-	}
-	if len(cacheFailures) > 0 {
-		return errors.Join(cacheFailures...)
+		a.nextRefresh[v.name] = time.Now().Add(interval)
 	}
 	if !a.mapping.HasSnapshots() {
 		return errors.Join(failures...)
 	}
-	a.lastRefresh = time.Now()
-	return nil
+	for i, name := range failed {
+		a.nextRefresh[name] = time.Now().Add(refreshRetry)
+		a.log.Warn("mapping update failed", "retry_in", refreshRetry.String(), "error", failures[i])
+	}
+	return errors.Join(cacheFailures...)
 }
 func saveSnapshot(dir, name string, data []byte) error {
 	f, e := os.CreateTemp(dir, ".mapping-")
@@ -208,6 +232,11 @@ func (a *Adapter) resolve(t pluginapp.Target) (mapping.Result, error) {
 		if ids, ok := a.config.ManualMappings[mapKey(p.kind, p.id, n)]; ok {
 			if len(ids) == 0 {
 				return mapping.Result{Status: mapping.Missing, Reason: "manual mapping disabled"}, nil
+			}
+			for _, id := range ids {
+				if v, e := strconv.Atoi(id); e != nil || v <= 0 {
+					return mapping.Result{}, fmt.Errorf("invalid manual AniDB ID %q for %s", id, mapKey(p.kind, p.id, n))
+				}
 			}
 			return r.Resolve(mapping.Query{Provider: p.kind, ID: p.id, Season: n, ManualAniDBIDs: ids}), nil
 		}
